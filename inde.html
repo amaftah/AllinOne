@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Incident Manager - ServiceNow Style (Enterprise)</title>
+<!-- libs: jsPDF + autotable + xlsx -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+<style>
+    :root{
+        --card-bg:#fff;--bg:#f4f6f8;--accent:#0b74de;--muted:#6b7280;--danger:#dc3545;
+    }
+    body{font-family:Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial; background:var(--bg); margin:0; padding:18px;}
+    .app{max-width:1200px;margin:0 auto}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+    h1{font-size:20px;margin:0}
+    .toolbar{display:flex;gap:8px;align-items:center}
+    .card{background:var(--card-bg);padding:14px;border-radius:10px;box-shadow:0 2px 6px rgba(15,23,42,0.06)}
+    .grid{display:grid;grid-template-columns:1fr 380px;gap:14px}
+    label{font-size:13px;color:var(--muted);display:block;margin-bottom:6px}
+    input[type=text], select, textarea{width:100%;padding:8px;border-radius:6px;border:1px solid #e5e7eb;background:white}
+    textarea{min-height:80px}
+    .btn{padding:8px 10px;border-radius:8px;border:none;background:var(--accent);color:white;cursor:pointer}
+    .btn.secondary{background:#6b7280}
+    .muted{color:var(--muted);font-size:13px}
+    table{width:100%;border-collapse:collapse}
+    th,td{padding:8px;border-bottom:1px solid #eef2f7;text-align:left}
+    th{font-size:13px}
+    .small{font-size:12px}
+    .tabs{display:flex;gap:6px;margin-bottom:8px}
+    .tab{padding:6px 10px;border-radius:8px;background:#eef2f7;cursor:pointer}
+    .tab.active{background:var(--accent);color:white}
+    .actions{display:flex;gap:6px}
+    .attachment-preview{max-width:80px;max-height:60px;object-fit:cover;border-radius:6px}
+    .timeline{background:#fafafa;border-radius:8px;padding:8px;max-height:200px;overflow:auto}
+    .timeline-item{padding:6px;border-bottom:1px solid #eee}
+    .status-pill{padding:6px 8px;border-radius:999px;font-weight:600}
+    .status-New{background:#e6f2ff;color:#0b63c6}
+    .status-InProgress{background:#fff4e6;color:#b66d00}
+    .status-OnHold{background:#f0f0f0;color:#6b6b6b}
+    .status-Resolved{background:#e6ffef;color:#0b8a4a}
+    .flex{display:flex;gap:8px;align-items:center}
+    .footer-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+    .badge{font-size:12px;padding:4px 8px;border-radius:999px;background:#eef2f7}
+    .danger{background:var(--danger);color:white}
+    .link{color:var(--accent);cursor:pointer;text-decoration:underline}
+    @media(max-width:900px){.grid{grid-template-columns:1fr;}.toolbar{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div>
+      <h1>Incident Manager — ServiceNow Style (Enterprise)</h1>
+      <div class="muted">INC format: <strong>INC + 8 digits</strong> · Auto priority from Impact & Urgency · SLA simulation</div>
+    </div>
+    <div class="toolbar">
+      <button class="btn" onclick="openNewIncident()">+ New Incident</button>
+      <button class="btn secondary" onclick="exportAllPDF()">Export All PDF</button>
+      <button class="btn secondary" onclick="exportAllExcel()">Export All XLSX</button>
+      <label class="muted" style="margin-left:8px">Storage: LocalStorage</label>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- LEFT: INCIDENT LIST -->
+    <div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+          <input id="globalSearch" type="text" placeholder="Search by ID, description, caller..." oninput="renderList()" style="padding:8px;border-radius:8px;border:1px solid #e5e7eb;width:65%" />
+          <div class="flex">
+            <select id="filterState" onchange="renderList()"><option value="">All States</option><option>New</option><option>In Progress</option><option>On Hold</option><option>Awaiting Customer</option><option>Resolved</option><option>Closed</option></select>
+            <select id="filterPriority" onchange="renderList()"><option value="">All Priorities</option><option>P1 - Critical</option><option>P2</option><option>P3</option><option>P4</option></select>
+          </div>
+        </div>
+        <table id="incList">
+          <thead><tr><th>#</th><th>Short desc</th><th>State</th><th>Priority</th><th>Opened</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div style="margin-top:10px" class="card">
+        <h3 style="margin:0 0 8px 0">SLA Summary (simulated)</h3>
+        <div class="muted small">SLA shows simulated elapsed time; paused when incident is On Hold / Awaiting Customer</div>
+        <div id="slaSummary" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <!-- RIGHT: INCIDENT FORM / DETAILS -->
+    <div>
+      <div id="incForm" class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <div>
+            <div id="incNumber" style="font-weight:700">— Select or create an incident —</div>
+            <div class="muted small">Use the form to change fields, add notes, attachments and related incidents</div>
+          </div>
+          <div class="flex">
+            <div id="statePill" class="status-pill status-New">—</div>
+          </div>
+        </div>
+
+        <!-- TABS -->
+        <div class="tabs" id="tabs">
+          <div class="tab active" data-tab="details" onclick="switchTab('details', this)">Details</div>
+          <div class="tab" data-tab="sla" onclick="switchTab('sla', this)">SLA & Timeline</div>
+          <div class="tab" data-tab="notes" onclick="switchTab('notes', this)">Work Notes</div>
+          <div class="tab" data-tab="attachments" onclick="switchTab('attachments', this)">Attachments</div>
+          <div class="tab" data-tab="related" onclick="switchTab('related', this)">Related</div>
+          <div class="tab" data-tab="audit" onclick="switchTab('audit', this)">Audit Log</div>
+        </div>
+
+        <div id="tabContent">
+          <!-- DETAILS TAB -->
+          <div data-pane="details">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <div>
+                <label>Caller / User</label>
+                <input id="caller" type="text" />
+              </div>
+              <div>
+                <label>Contact Type</label>
+                <select id="contactType"><option>Phone</option><option>Email</option><option>Portal</option></select>
+              </div>
+
+              <div>
+                <label>Category</label>
+                <select id="category"><option>Network</option><option>Hardware</option><option>Software</option><option>Access</option><option>Email</option></select>
+              </div>
+              <div>
+                <label>Subcategory</label>
+                <select id="subcategory"><option>General</option><option>Laptop</option><option>VPN</option><option>Printer</option></select>
+              </div>
+
+              <div>
+                <label>Configuration Item</label>
+                <input id="ci" type="text" placeholder="Optional" />
+              </div>
+
+              <div>
+                <label>Assignment Group</label>
+                <select id="assignGroup"><option>Service Desk IT</option><option>Oasis Service Desk</option><option>Equans Support Nova</option></select>
+              </div>
+
+              <div>
+                <label>Assigned To</label>
+                <input id="assignedTo" type="text" placeholder="Engineer name" />
+              </div>
+
+              <div>
+                <label>Impact</label>
+                <select id="impact"><option>Low</option><option>Medium</option><option>High</option></select>
+              </div>
+
+              <div>
+                <label>Urgency</label>
+                <select id="urgency"><option>Low</option><option>Medium</option><option>High</option></select>
+              </div>
+
+              <div style="grid-column:1/3">
+                <label>Short Description</label>
+                <input id="shortDescription" type="text" />
+              </div>
+
+              <div style="grid-column:1/3">
+                <label>Full Description</label>
+                <textarea id="fullDescription"></textarea>
+              </div>
+
+            </div>
+
+            <div class="footer-actions">
+              <div class="flex" style="align-items:center">
+                <label class="muted small">Opened at:</label>
+                <div id="openedAt" style="margin-left:8px" class="muted small">—</div>
+                <label class="muted small" style="margin-left:12px">Opened by:</label>
+                <div id="openedBy" style="margin-left:8px" class="muted small">—</div>
+              </div>
+
+              <div>
+                <button class="btn" onclick="saveIncident()">Save</button>
+                <button class="btn secondary" onclick="changeState()">Change State</button>
+                <button class="btn" onclick="addToRelated()">Add Related</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- SLA & TIMELINE -->
+          <div data-pane="sla" style="display:none">
+            <h4>SLA Timer</h4>
+            <div class="muted small">SLA starts at New, pauses in On Hold/Awaiting Customer, stops when Resolved/Closed</div>
+            <div style="display:flex;gap:10px;margin-top:8px;align-items:center">
+              <div class="card" style="flex:1;padding:10px">
+                <div class="muted small">Elapsed SLA</div>
+                <div id="elapsedSLA" style="font-weight:700;margin-top:6px">00:00:00</div>
+              </div>
+              <div class="card" style="flex:1;padding:10px">
+                <div class="muted small">SLA State</div>
+                <div id="slaState" style="font-weight:700;margin-top:6px">Not started</div>
+              </div>
+            </div>
+
+            <h4 style="margin-top:10px">Activity Timeline</h4>
+            <div id="timeline" class="timeline"></div>
+          </div>
+
+          <!-- NOTES -->
+          <div data-pane="notes" style="display:none">
+            <h4>Work Notes / Journal</h4>
+            <textarea id="noteText"></textarea>
+            <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center">
+              <div class="muted small">Notes are recorded in the audit log and visible to all</div>
+              <div>
+                <button class="btn" onclick="addNote()">Add Note</button>
+                <button class="btn secondary" onclick="addPrivateNote()">Private Note</button>
+              </div>
+            </div>
+
+            <div style="margin-top:10px"><h4>Notes</h4><div id="notesList"></div></div>
+          </div>
+
+          <!-- ATTACHMENTS -->
+          <div data-pane="attachments" style="display:none">
+            <h4>Attachments</h4>
+            <input type="file" id="fileInput" />
+            <button class="btn" onclick="uploadAttachment()">Upload</button>
+            <div id="attachmentsList" style="margin-top:8px"></div>
+          </div>
+
+          <!-- RELATED -->
+          <div data-pane="related" style="display:none">
+            <h4>Related / Child Incidents</h4>
+            <div id="relatedList"></div>
+            <div style="margin-top:8px">
+              <input id="relatedToAdd" placeholder="INC00000012" />
+              <button class="btn" onclick="linkRelated()">Link Incident</button>
+            </div>
+          </div>
+
+          <!-- AUDIT -->
+          <div data-pane="audit" style="display:none">
+            <h4>Audit Log</h4>
+            <div id="auditLog"></div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// =================== STORAGE & BOOT ================
+const STORAGE_KEY = 'sn_incidents_v1';
+let incidents = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+let selectedIncId = null;
+let slaTimerInterval = null;
+
+function saveAll(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(incidents)); renderList(); if(selectedIncId) renderIncident(selectedIncId); }
+
+function generateIncNumber(){
+  const n = incidents.length + 1 + Math.floor(Math.random()*1000); // simple entropy
+  return 'INC' + String(n).padStart(8,'0');
+}
+
+// ================ RENDER LIST ================
+function renderList(){
+  const tbody = document.querySelector('#incList tbody'); tbody.innerHTML='';
+  const q = document.getElementById('globalSearch').value.toLowerCase();
+  const fs = document.getElementById('filterState').value; const fp = document.getElementById('filterPriority').value;
+  const filtered = incidents.filter(i=>{
+    if(fs && i.state !== fs) return false;
+    if(fp && i.priority !== fp) return false;
+    if(q){ return (i.number+" "+i.shortDescription+" "+i.caller+" "+i.assignGroup).toLowerCase().includes(q); }
+    return true;
+  });
+  filtered.sort((a,b)=> new Date(b.openedAt) - new Date(a.openedAt));
+  filtered.forEach(i=>{
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><a class='link' onclick="renderIncident('${i.number}')">${i.number}</a></td>
+                    <td class='small'>${i.shortDescription || '<span class=muted>no description</span>'}</td>
+                    <td><span class='status-pill status-${i.state.replace(/\s/g,'')||'New'}'>${i.state}</span></td>
+                    <td>${i.priority}</td>
+                    <td class='muted small'>${new Date(i.openedAt).toLocaleString()}</td>`;
+    tbody.appendChild(tr);
+  });
+  renderSLASummary();
+}
+
+// ================ NEW INCIDENT ================
+function openNewIncident(){
+  const inc = {
+    number: generateIncNumber(),
+    caller: '', contactType: 'Portal', category:'Software', subcategory:'General', ci:'',
+    assignGroup:'Service Desk IT', assignedTo:'', impact:'Low', urgency:'Low',
+    shortDescription:'', fullDescription:'', state:'New', priority:'P4', openedAt:new Date().toISOString(), openedBy:'You',
+    sla:{started:false,elapsed:0,paused:false}, notes:[], attachments:[], related:[], audit:[]
+  };
+  incidents.push(inc); saveAll(); renderIncident(inc.number);
+}
+
+// ================ RENDER INCIDENT ================
+function renderIncident(number){
+  selectedIncId = number;
+  const inc = incidents.find(x=>x.number===number);
+  if(!inc) return alert('Incident not found');
+  document.getElementById('incNumber').innerText = inc.number + ' — ' + (inc.shortDescription||'No short description');
+  document.getElementById('statePill').innerText = inc.state; document.getElementById('statePill').className = 'status-pill status-'+inc.state.replace(/\s/g,'');
+  document.getElementById('caller').value = inc.caller; document.getElementById('contactType').value = inc.contactType || 'Portal';
+  document.getElementById('category').value = inc.category; document.getElementById('subcategory').value = inc.subcategory; document.getElementById('ci').value = inc.ci;
+  document.getElementById('assignGroup').value = inc.assignGroup; document.getElementById('assignedTo').value = inc.assignedTo;
+  document.getElementById('impact').value = inc.impact; document.getElementById('urgency').value = inc.urgency;
+  document.getElementById('shortDescription').value = inc.shortDescription; document.getElementById('fullDescription').value = inc.fullDescription || '';
+  document.getElementById('openedAt').innerText = new Date(inc.openedAt).toLocaleString(); document.getElementById('openedBy').innerText = inc.openedBy || '—';
+  // SLA & timeline
+  updateSLAUI(); renderTimeline(); renderNotes(); renderAttachments(); renderRelated(); renderAudit();
+}
+
+// ================ SAVE INCIDENT ================
+function saveIncident(){
+  if(!selectedIncId) return alert('Select or create an incident first');
+  const inc = incidents.find(x=>x.number===selectedIncId);
+  // before change - audit
+  pushAudit(inc, `Fields updated by user`);
+  inc.caller = document.getElementById('caller').value;
+  inc.contactType = document.getElementById('contactType').value;
+  inc.category = document.getElementById('category').value;
+  inc.subcategory = document.getElementById('subcategory').value;
+  inc.ci = document.getElementById('ci').value;
+  inc.assignGroup = document.getElementById('assignGroup').value;
+  inc.assignedTo = document.getElementById('assignedTo').value;
+  inc.impact = document.getElementById('impact').value;
+  inc.urgency = document.getElementById('urgency').value;
+  inc.shortDescription = document.getElementById('shortDescription').value;
+  inc.fullDescription = document.getElementById('fullDescription').value;
+  // recalc priority
+  inc.priority = calculatePriority(inc.impact, inc.urgency);
+  saveAll(); renderIncident(inc.number);
+}
+
+// ================ PRIORITY MATRIX ================
+function calculatePriority(impact, urgency){
+  // simple matrix
+  if(impact==='High' && urgency==='High') return 'P1 - Critical';
+  if(impact==='High' && urgency!=='Low') return 'P2';
+  if(impact==='Medium' && urgency!=='Low') return 'P3';
+  return 'P4';
+}
+
+// ================ STATE MACHINE ================
+const allowedTransitions = {
+  'New':['In Progress','On Hold'],
+  'In Progress':['On Hold','Awaiting Customer','Resolved'],
+  'On Hold':['In Progress'],
+  'Awaiting Customer':['In Progress'],
+  'Resolved':['Closed'],
+  'Closed':[]
+};
+
+function changeState(){
+  if(!selectedIncId) return alert('Select an incident');
+  const inc = incidents.find(x=>x.number===selectedIncId);
+  const next = prompt('Enter next state (allowed: '+allowedTransitions[inc.state].join(', ')+')', allowedTransitions[inc.state][0]||'');
+  if(!next) return;
+  if(!allowedTransitions[inc.state].includes(next)) return alert('Invalid transition');
+  // audit
+  pushAudit(inc, `State changed from ${inc.state} to ${next}`);
+  inc.state = next;
+  // SLA logic
+  if(next==='In Progress' && !inc.sla.started){ inc.sla.started=true; inc.sla.startAt=new Date().toISOString(); }
+  if(next==='On Hold' || next==='Awaiting Customer'){ inc.sla.paused = true; inc.sla.pauseAt = new Date().toISOString(); }
+  if(next==='In Progress'){ if(inc.sla.paused){ inc.sla.paused=false; // resume
+      const pauseSeconds = (new Date().getTime() - new Date(inc.sla.pauseAt).getTime())/1000; inc.sla.pausedDuration = (inc.sla.pausedDuration||0) + pauseSeconds; }
+  }
+  if(next==='Resolved' || next==='Closed'){ // stop SLA
+    inc.sla.stoppedAt = new Date().toISOString();
+    // compute final elapsed
+    const base = (new Date().getTime() - new Date(inc.sla.startAt).getTime())/1000 || 0;
+    const paused = inc.sla.pausedDuration||0; inc.sla.elapsed = Math.max(0, Math.floor(base - paused));
+  }
+  saveAll(); renderIncident(inc.number);
+}
+
+// ================ SLA UI ================
+function updateSLAUI(){
+  const inc = incidents.find(x=>x.number===selectedIncId);
+  if(!inc) return;
+  const el = document.getElementById('elapsedSLA'); const stateEl = document.getElementById('slaState');
+  if(!inc.sla.started){ stateEl.innerText = 'Not started'; el.innerText='00:00:00'; }
+  else if(inc.sla.stoppedAt){ stateEl.innerText='Stopped'; el.innerText = secondsToHMS(inc.sla.elapsed||0); }
+  else {
+    stateEl.innerText = inc.sla.paused? 'Paused' : 'Running';
+    // compute live elapsed
+    const now = new Date().getTime();
+    const base = Math.floor((now - new Date(inc.sla.startAt).getTime())/1000);
+    const paused = inc.sla.pausedDuration||0;
+    const elapsed = Math.max(0, base - paused);
+    el.innerText = secondsToHMS(elapsed);
+  }
+  // timeline
+  renderTimeline();
+}
+
+function secondsToHMS(s){ s = Number(s||0); const h=Math.floor(s/3600); const m=Math.floor((s%3600)/60); const sec = s%60; return [h,m,sec].map(v=>String(v).padStart(2,'0')).join(':'); }
+
+// periodically update SLA display
+setInterval(()=>{ if(selectedIncId) updateSLAUI(); },1000);
+
+// ================ TIMELINE & NOTES ================
+function pushAudit(inc, text){ inc.audit = inc.audit || []; inc.audit.unshift({ts:new Date().toISOString(), text}); saveAll(); }
+
+function addNote(){ if(!selectedIncId) return alert('Select incident'); const inc = incidents.find(x=>x.number===selectedIncId); const t = document.getElementById('noteText').value.trim(); if(!t) return; inc.notes.unshift({ts:new Date().toISOString(), text:t, private:false}); pushAudit(inc, 'Note added: '+t); document.getElementById('noteText').value=''; saveAll(); renderNotes(); }
+function addPrivateNote(){ if(!selectedIncId) return alert('Select incident'); const inc = incidents.find(x=>x.number===selectedIncId); const t = document.getElementById('noteText').value.trim(); if(!t) return; inc.notes.unshift({ts:new Date().toISOString(), text:t, private:true}); pushAudit(inc, 'Private note added'); document.getElementById('noteText').value=''; saveAll(); renderNotes(); }
+
+function renderNotes(){ const inc = incidents.find(x=>x.number===selectedIncId); if(!inc) return; const container = document.getElementById('notesList'); container.innerHTML=''; (inc.notes||[]).forEach(n=>{ const d = document.createElement('div'); d.className='timeline-item'; d.innerHTML = `<div class=muted small>${new Date(n.ts).toLocaleString()} ${n.private?'<span class=badge>Private</span>':''}</div><div>${n.text}</div>`; container.appendChild(d); }); }
+
+function renderTimeline(){ const inc = incidents.find(x=>x.number===selectedIncId); if(!inc) return; const t = document.getElementById('timeline'); t.innerHTML=''; (inc.audit||[]).forEach(a=>{ const d=document.createElement('div'); d.className='timeline-item'; d.innerHTML = `<div class=muted small>${new Date(a.ts).toLocaleString()}</div><div>${a.text}</div>`; t.appendChild(d); }); }
+
+// ================ ATTACHMENTS ================
+function uploadAttachment(){ if(!selectedIncId) return alert('Select incident'); const file = document.getElementById('fileInput').files[0]; if(!file) return alert('Choose a file'); const reader=new FileReader(); reader.onload = function(e){ const inc = incidents.find(x=>x.number===selectedIncId); inc.attachments.unshift({name:file.name,type:file.type,data:e.target.result,ts:new Date().toISOString()}); pushAudit(inc, 'Attachment uploaded: '+file.name); saveAll(); renderAttachments(); }; reader.readAsDataURL(file); }
+
+function renderAttachments(){ const inc = incidents.find(x=>x.number===selectedIncId); if(!inc) return; const container = document.getElementById('attachmentsList'); container.innerHTML=''; (inc.attachments||[]).forEach((a,idx)=>{ const div=document.createElement('div'); div.style.display='flex'; div.style.alignItems='center'; div.style.gap='8px'; div.style.marginBottom='8px'; const preview = a.type.startsWith('image/')? `<img src='${a.data}' class='attachment-preview'/>` : `<div class='badge'>${a.name}</div>`; div.innerHTML = preview + `<div style="flex:1"><div><strong>${a.name}</strong></div><div class=muted small>${new Date(a.ts).toLocaleString()}</div></div><div><button class='btn secondary' onclick="downloadAttachment(${idx})">Download</button></div>`; container.appendChild(div); }); }
+
+function downloadAttachment(idx){ const inc = incidents.find(x=>x.number===selectedIncId); const a = inc.attachments[idx]; const link = document.createElement('a'); link.href = a.data; link.download = a.name; link.click(); }
+
+// ================ RELATED INCIDENTS ================
+function addToRelated(){ if(!selectedIncId) return alert('Select incident'); const inc = incidents.find(x=>x.number===selectedIncId); const v = prompt('Enter INC number to create as child (or leave empty to create new child)'); if(!v){ // create new child
+  const child = { number: generateIncNumber(), shortDescription: 'Child of '+inc.number, state:'New', openedAt:new Date().toISOString(), openedBy:'You', priority:'P4', notes:[], attachments:[], audit:[] };
+  incidents.push(child); inc.related.push(child.number); pushAudit(inc, 'Created child incident '+child.number); saveAll(); renderRelated(); renderList(); return renderIncident(child.number);
+} else {
+  if(!incidents.find(x=>x.number===v)) return alert('Incident not found'); inc.related.push(v); pushAudit(inc, 'Linked related incident '+v); saveAll(); renderRelated(); }
+}
+
+function renderRelated(){ const inc = incidents.find(x=>x.number===selectedIncId); if(!inc) return; const c = document.getElementById('relatedList'); c.innerHTML=''; (inc.related||[]).forEach(r=>{ const el = document.createElement('div'); el.innerHTML = `<a class='link' onclick="renderIncident('${r}')">${r}</a> <button class='btn secondary' onclick="unlinkRelated('${r}')">Unlink</button>`; c.appendChild(el); }); }
+function unlinkRelated(n){ const inc = incidents.find(x=>x.number===selectedIncId); inc.related = inc.related.filter(x=>x!==n); pushAudit(inc,'Unlinked related '+n); saveAll(); renderRelated(); }
+function linkRelated(){ const inc = incidents.find(x=>x.number===selectedIncId); const v = document.getElementById('relatedToAdd').value.trim(); if(!v) return alert('Enter INC number'); if(!incidents.find(x=>x.number===v)) return alert('Not found'); inc.related.push(v); pushAudit(inc,'Linked related '+v); saveAll(); renderRelated(); }
+
+// ================ AUDIT ================
+function renderAudit(){ const inc = incidents.find(x=>x.number===selectedIncId); if(!inc) return; const el = document.getElementById('auditLog'); el.innerHTML=''; (inc.audit||[]).forEach(a=>{ const d=document.createElement('div'); d.className='timeline-item'; d.innerHTML=`<div class=muted small>${new Date(a.ts).toLocaleString()}</div><div>${a.text}</div>`; el.appendChild(d); }); }
+
+// ================ EXPORTS ================
+function exportAllPDF(){ const { jsPDF } = window.jspdf; const doc = new jsPDF(); const date = new Date().toISOString().split('T')[0]; doc.text('Incident Report - '+date,14,16);
+  const rows = incidents.map(i=>[i.number,i.shortDescription,i.state,i.priority,new Date(i.openedAt).toLocaleString(),i.assignGroup]);
+  doc.autoTable({ head:[['Number','Short Desc','State','Priority','Opened At','Assign Group']], body:rows, startY:26 }); doc.save('Incident_Report_'+date+'.pdf'); }
+
+function exportAllExcel(){ const wb = XLSX.utils.book_new(); const rows = [["Number","Short Desc","State","Priority","Opened At","Assign Group"]]; incidents.forEach(i=> rows.push([i.number,i.shortDescription,i.state,i.priority,new Date(i.openedAt).toLocaleString(),i.assignGroup])); const ws = XLSX.utils.aoa_to_sheet(rows); XLSX.utils.book_append_sheet(wb,ws,'Incidents'); XLSX.writeFile(wb,'Incident_Report.xlsx'); }
+
+function exportIncidentPDF(){ if(!selectedIncId) return alert('Select incident'); const inc = incidents.find(x=>x.number===selectedIncId); const { jsPDF } = window.jspdf; const doc = new jsPDF(); doc.text(inc.number + ' - ' + (inc.shortDescription||''),14,16); doc.autoTable({ startY:26, head:[['Field','Value']], body:[[ 'Number',inc.number],[ 'Caller',inc.caller],[ 'Contact',inc.contactType],[ 'Category',inc.category+' / '+inc.subcategory],[ 'CI',inc.ci],[ 'Assign Group',inc.assignGroup],[ 'Assigned To',inc.assignedTo],[ 'Impact',inc.impact],[ 'Urgency',inc.urgency],[ 'Priority',inc.priority],[ 'State',inc.state],[ 'Opened At',new Date(inc.openedAt).toLocaleString()]]}); doc.save(inc.number+'.pdf'); }
+
+// ================ SLA SUMMARY ================
+function renderSLASummary(){ const el=document.getElementById('slaSummary'); el.innerHTML=''; incidents.forEach(i=>{ const div=document.createElement('div'); div.style.padding='8px'; div.style.borderBottom='1px solid #eee'; div.innerHTML=`<strong>${i.number}</strong> <span class='muted small'>${i.priority}</span> — <span class='muted small'>${i.state}</span> <div class='muted small'>SLA: ${i.sla.started? (i.sla.stoppedAt? secondsToHMS(i.sla.elapsed): (i.sla.paused? 'Paused' : 'Running')) : 'Not started' }</div>`; el.appendChild(div); }); }
+
+// ================ UTIL & INIT ================
+function switchTab(tab, el){ document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active')); el.classList.add('active'); document.querySelectorAll('[data-pane]').forEach(p=>p.style.display = p.getAttribute('data-pane')===tab? 'block' : 'none'); }
+
+function secondsToHMS(s){ s = Number(s||0); const h=Math.floor(s/3600); const m=Math.floor((s%3600)/60); const sec = s%60; return [h,m,sec].map(v=>String(v).padStart(2,'0')).join(':'); }
+
+// initial render
+renderList();
+
+</script>
+</body>
+</html>
